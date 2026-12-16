@@ -170,6 +170,18 @@ export class AzureOpenAI extends OpenAI {
       azureOptions.baseURL = undefined;
     }
 
+    // The inherited `apiKey` (which stores either a static key or the previous token provider)
+    // is always carried into the clone, so an `azureADTokenProvider` override would otherwise
+    // collide with it in the constructor guard. Both checks read own properties so inherited
+    // prototype fields are ignored and an explicit `apiKey` still throws.
+    if (
+      hasOwn(options, 'azureADTokenProvider') &&
+      options.azureADTokenProvider !== undefined &&
+      !hasOwn(options, 'apiKey')
+    ) {
+      azureOptions.apiKey = undefined;
+    }
+
     return super.withOptions(azureOptions);
   }
 

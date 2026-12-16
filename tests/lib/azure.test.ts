@@ -459,6 +459,7 @@ describe('azure withOptions', () => {
 
   beforeEach(() => {
     process.env = { ...env };
+    delete process.env['AZURE_OPENAI_API_KEY'];
     delete process.env['OPENAI_API_VERSION'];
     delete process.env['OPENAI_BASE_URL'];
     delete process.env['AZURE_OPENAI_ENDPOINT'];
@@ -638,6 +639,152 @@ describe('azure withOptions', () => {
     expect(() => client.withOptions({ endpoint: undefined, baseURL: undefined })).toThrow(
       /Must provide one of the `baseURL` or `endpoint` arguments, or the `AZURE_OPENAI_ENDPOINT` environment variable/,
     );
+  });
+
+  const headerFetch = async (url: RequestInfo, { headers }: RequestInit = {}): Promise<FetchResponse> =>
+    Response.json({ url }, { headers: headers ?? [] });
+
+  test('replaces the token provider when cloning a token client', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      azureADTokenProvider: async () => 'token-1',
+      apiVersion,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({ azureADTokenProvider: async () => 'token-2' });
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('authorization')).toEqual('Bearer token-2');
+    expect(response.headers.get('api-key')).toEqual(null);
+  });
+
+  test('switches a static API key client to an azureADTokenProvider', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      apiKey: 'My API Key',
+      apiVersion,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({ azureADTokenProvider: async () => 'token-from-key-client' });
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('authorization')).toEqual('Bearer token-from-key-client');
+    expect(response.headers.get('api-key')).toEqual(null);
+  });
+
+  test('switches a token client to a static apiKey', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      azureADTokenProvider: async () => 'token-1',
+      apiVersion,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({ apiKey: 'k' });
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('api-key')).toEqual('k');
+    expect(response.headers.get('authorization')).toEqual(null);
+  });
+
+  test('still rejects a clone that sets both apiKey and azureADTokenProvider', () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      apiKey: 'My API Key',
+      apiVersion,
+    });
+
+    expect(() =>
+      client.withOptions({
+        apiKey: 'k',
+        azureADTokenProvider: async () => 'token-1',
+      }),
+    ).toThrow(
+      /The `apiKey` and `azureADTokenProvider` arguments are mutually exclusive; only one can be passed at a time\./,
+    );
+  });
+
+  test('keeps existing credentials when azureADTokenProvider is undefined', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      azureADTokenProvider: async () => 'token-1',
+      apiVersion,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({ azureADTokenProvider: undefined });
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('authorization')).toEqual('Bearer token-1');
+    expect(response.headers.get('api-key')).toEqual(null);
+  });
+
+  test('switches to an azureADTokenProvider paired with an explicitly undefined apiKey', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      apiKey: 'My API Key',
+      apiVersion,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({
+      apiKey: undefined,
+      azureADTokenProvider: async () => 'token-explicit-undefined',
+    });
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('authorization')).toEqual('Bearer token-explicit-undefined');
+    expect(response.headers.get('api-key')).toEqual(null);
+  });
+
+  test('preserves token provider and Azure options when cloning with an unrelated option', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      azureADTokenProvider: async () => 'token-1',
+      apiVersion,
+      deployment,
+      fetch: headerFetch,
+    });
+
+    const clone = client.withOptions({ timeout: 1000 });
+    expect(clone.timeout).toEqual(1000);
+    expect(clone.apiVersion).toEqual(apiVersion);
+    expect(clone.deploymentName).toEqual(deployment);
+    expect(clone.baseURL).toEqual('https://example.com/openai');
+
+    const response = await clone.chat.completions
+      .create({
+        model,
+        messages: [{ role: 'system', content: 'Hello' }],
+      })
+      .asResponse();
+
+    expect(response.headers.get('authorization')).toEqual('Bearer token-1');
+    expect(response.headers.get('api-key')).toEqual(null);
+    expect(await response.json()).toMatchObject({
+      url: `https://example.com/openai/deployments/${deployment}/chat/completions?api-version=${apiVersion}`,
+    });
+  });
+
+  test('keeps inherited credentials for an option bag that only inherits an azureADTokenProvider', async () => {
+    const client = new AzureOpenAI({
+      endpoint: 'https://example.com',
+      apiKey: 'My API Key',
+      apiVersion,
+      fetch: headerFetch,
+    });
+    const options: Partial<AzureClientOptions> = Object.create({
+      azureADTokenProvider: async () => 'inherited-token',
+    });
+    options.maxRetries = 0;
+
+    const clone = client.withOptions(options);
+    const response = await clone.request({ method: 'post', path: '/foo' }).asResponse();
+
+    expect(response.headers.get('api-key')).toEqual('My API Key');
+    expect(response.headers.get('authorization')).toEqual(null);
   });
 });
 
